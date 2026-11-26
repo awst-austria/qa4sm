@@ -298,7 +298,9 @@ def create_jobs(
             # execute_job registers them on the worker's reader. Stations that
             # fail the selection are kept as placeholders flagged with
             # 'selection_failed', which are read as empty and so reported as
-            # "not enough data"
+            # "not enough data". The same happens at read time to a merged
+            # station where any sensor has no data left after filtering
+            # (see MergeSensorsAdapter)
             jobs = []
             for station in stations:
                 primary_id, meta = \

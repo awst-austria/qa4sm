@@ -637,7 +637,8 @@ def register_station_selection(val, job):
     reader of the validation, for the MergeSensorsAdapter:
 
     * `_merge_sensors`: the sensors to be averaged per primary sensor,
-      from the 'other_ids' in the job metadata
+      from the 'other_ids' in the job metadata. If any of them has no data
+      after filtering, the station is read as empty as well.
     * `_selection_failed`: the gpis of stations that failed the tolerance
       selection, from 'selection_failed' in the job metadata. These are read
       as empty, so that they are reported as "not enough data".

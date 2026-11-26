@@ -43,7 +43,7 @@ def stub_validation(reader):
 
 def frame(values, start='2020-01-01'):
     index = pd.date_range(start, periods=len(values), freq='D')
-    return pd.DataFrame({'sm': values}, index=index)
+    return pd.DataFrame({'sm': values}, index=index, dtype=float)
 
 
 def job(gpis, metas):
@@ -111,6 +111,76 @@ class TestMergeSensorsAdapter:
         data = adapter.read(0)
 
         np.testing.assert_allclose(data['sm'].values, [0.1, 0.2])
+
+    @staticmethod
+    def assert_read_empty(data):
+        assert data.empty
+        assert list(data.columns) == ['sm']
+        assert isinstance(data.index, pd.DatetimeIndex)
+
+    def test_empty_other_sensor_empties_station(self):
+        stub = StubIsmn({0: frame([0.1, 0.2]), 1: frame([])})
+        adapter = MergeSensorsAdapter(stub, variable='sm')
+        register_station_selection(stub_validation(adapter), job(
+            [0], [{'other_ids': [1]}]))
+
+        self.assert_read_empty(adapter.read(0))
+
+    def test_empty_primary_empties_station_without_reading_others(self):
+        stub = StubIsmn({0: frame([]), 1: frame([0.1, 0.2])})
+        adapter = MergeSensorsAdapter(stub, variable='sm')
+        register_station_selection(stub_validation(adapter), job(
+            [0], [{'other_ids': [1]}]))
+
+        self.assert_read_empty(adapter.read(0))
+        assert stub.reads == [0]
+
+    @pytest.mark.parametrize('other', [
+        None,
+        pd.DataFrame({'ts': [0.1, 0.2]},
+                     index=pd.date_range('2020-01-01', periods=2)),
+    ], ids=['none', 'missing_variable'])
+    def test_other_sensor_without_variable_empties_station(self, other):
+        stub = StubIsmn({0: frame([0.1, 0.2]), 1: other})
+        adapter = MergeSensorsAdapter(stub, variable='sm')
+        register_station_selection(stub_validation(adapter), job(
+            [0], [{'other_ids': [1]}]))
+
+        self.assert_read_empty(adapter.read(0))
+
+    def test_reading_stops_at_first_empty_sensor(self):
+        stub = StubIsmn({0: frame([0.1, 0.2]), 1: frame([]),
+                         2: frame([0.3, 0.4])})
+        adapter = MergeSensorsAdapter(stub, variable='sm')
+        register_station_selection(stub_validation(adapter), job(
+            [0], [{'other_ids': [1, 2]}]))
+
+        self.assert_read_empty(adapter.read(0))
+        assert stub.reads == [0, 1]
+
+    def test_timestamps_with_a_missing_value_are_dropped(self):
+        stub = StubIsmn({0: frame([0.1, 0.2, 0.3]),
+                         1: frame([0.3, np.nan, 0.5])})
+        adapter = MergeSensorsAdapter(stub, variable='sm')
+        register_station_selection(stub_validation(adapter), job(
+            [0], [{'other_ids': [1]}]))
+
+        data = adapter.read(0)
+
+        assert list(data.index) == [pd.Timestamp('2020-01-01'),
+                                    pd.Timestamp('2020-01-03')]
+        np.testing.assert_allclose(data['sm'].values, [0.2, 0.4])
+
+    def test_all_nan_sensor_empties_station(self):
+        stub = StubIsmn({0: frame([0.1, 0.2]), 1: frame([np.nan, np.nan])})
+        adapter = MergeSensorsAdapter(stub, variable='sm')
+        register_station_selection(stub_validation(adapter), job(
+            [0], [{'other_ids': [1]}]))
+
+        data = adapter.read(0)
+
+        assert data.empty
+        assert list(data.columns) == ['sm']
 
 
 class TestCreateJobsSensorMerging(TestCase):

@@ -53,10 +53,11 @@ class MergeSensorsAdapter(BasicAdapter):
     reads each merged
     sensor through the same filter/adapter chain and averages the
     requested variable across sensors, keeping only timestamps where all
-    of them have data.
+    of them have data. If any sensor of a merged station (primary
+    included) has no data after filtering, the whole station is read as
+    empty, so that the validation reports it as "not enough data".
     Gpis registered in `_selection_failed` (stations that failed the
-    tolerance selection) are read as empty, so that the validation reports
-    them as "not enough data".
+    tolerance selection) are read as empty in the same way.
     """
 
     def __init__(self, cls, variable, read_name=None):
@@ -78,32 +79,41 @@ class MergeSensorsAdapter(BasicAdapter):
             base_reader = base_reader.cls
         self._base_reader = base_reader
 
+    def _empty(self):
+        return pd.DataFrame(columns=[self.variable],
+                            index=pd.DatetimeIndex([]), dtype=float)
+
+    def _has_data(self, data):
+        return data is not None and not data.empty \
+            and self.variable in data.columns
+
     def _read_merged(self, read_func, gpi, *args, **kwargs):
         if int(gpi) in getattr(self._base_reader, "_selection_failed", set()):
-            return pd.DataFrame(columns=[self.variable],
-                                index=pd.DatetimeIndex([]), dtype=float)
+            return self._empty()
 
         primary = read_func(gpi, *args, **kwargs)
 
         other_ids = getattr(self._base_reader, "_merge_sensors", {}).get(
             int(gpi), [])
-        if not other_ids or primary is None or primary.empty \
-                or self.variable not in primary.columns:
+        if not other_ids:
             return primary
+
+        # every merged sensor must have data after filtering, otherwise the
+        # station is read as empty (reported as "not enough data") instead
+        # of being averaged over the remaining sensors only
+        if not self._has_data(primary):
+            return self._empty()
 
         dfs = [primary[[self.variable]]]
         for other_id in other_ids:
             other = read_func(other_id, *args, **kwargs)
-            if other is not None and not other.empty \
-                    and self.variable in other.columns:
-                dfs.append(other[[self.variable]])
+            if not self._has_data(other):
+                return self._empty()
+            dfs.append(other[[self.variable]])
 
-        if len(dfs) == 1:
-            return primary
-
-        # keep only timestamps where all sensors have data (exact match,
+        # keep only timestamps where all sensors have a value (exact match,
         # no temporal tolerance), then average across sensors
-        merged = pd.concat(dfs, axis=1, join="inner")
+        merged = pd.concat(dfs, axis=1, join="inner").dropna()
         averaged = merged.mean(axis=1)
         return averaged.to_frame(self.variable)
 
