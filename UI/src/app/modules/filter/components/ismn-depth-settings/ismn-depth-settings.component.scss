@@ -45,3 +45,33 @@
   font-size: 0.82rem;
   line-height: 1.4;
 }
+
+// A raised card on the tinted panel, so it reads as advice rather than as
+// one more setting.
+// Icon, text and help on one row; the button, when there is one, on a row of
+// its own under the text. The panel is narrow, and beside the text it would
+// squeeze the sentence into a column a few words wide.
+.depth-suggestion {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.4rem 0.75rem;
+  padding: 0.5rem 0.75rem;
+  background: $background-color;
+  border: 1px solid rgba($base-color, 0.25);
+  border-radius: 4px;
+  font-size: 0.82rem;
+  line-height: 1.4;
+  // Fill the width the panel already has but never ask for more, so the
+  // sentence wraps instead of stretching the column (see the band note).
+  contain: inline-size;
+}
+
+.depth-suggestion-icon {
+  color: $highlight-color;
+}
+
+.depth-suggestion-action {
+  grid-column: 2;
+  justify-self: start;
+}

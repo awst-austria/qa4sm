@@ -9,6 +9,17 @@ import {DatasetComponentSelectionModel} from '../../../dataset/components/datase
 type BandEdge = 'top' | 'bottom';
 
 /**
+ * Each tolerance as a share of the depth span, in whole percent. Merging
+ * starts from these, tolerances that still match them move with the depth
+ * range, and the panel offers them back once tolerances are set by hand.
+ * Change them here to recommend something else.
+ */
+export const RECOMMENDED_TOLERANCE_PERCENT: Readonly<Record<BandEdge, number>> = {
+  top: 25,
+  bottom: 50,
+};
+
+/**
  * The ISMN measurement depth and, optionally, the sensor merging tolerances.
  *
  * These are two separate parametrised filters on the backend - FIL_ISMN_DEPTH
@@ -33,6 +44,8 @@ export class IsmnDepthSettingsComponent implements OnInit, OnDestroy {
   // though never from being switched off
   @Input() mergeBlockedReason: string | null = null;
 
+  readonly recommendedPercent = RECOMMENDED_TOLERANCE_PERCENT;
+
   @Output() depthSelectionChanged = new EventEmitter<string>();
   @Output() tolerancesSelectionChanged = new EventEmitter<string>();
 
@@ -46,6 +59,13 @@ export class IsmnDepthSettingsComponent implements OnInit, OnDestroy {
   // down to fit a narrower depth range. Cleared by the next edit that goes
   // through unchanged.
   toleranceNotice: string | null = null;
+
+  // Whether the tolerances are the recommendation for the depth range, and so
+  // move with it. Not a mode anyone picks: it is read off the values whenever
+  // they change (see updateFollowing), so a tolerance edited back to the
+  // recommended value follows again, and a reloaded validation is judged by
+  // what it holds.
+  tolerancesFollow = false;
 
   // the widgets themselves, so a value held at the limit can be put back on
   // screen (see showInInput)
@@ -70,6 +90,7 @@ export class IsmnDepthSettingsComponent implements OnInit, OnDestroy {
           this.readInto(model, (from, to) => {
             this.depthFrom = from;
             this.depthTo = to;
+            this.updateFollowing();
           });
         }
       });
@@ -80,6 +101,7 @@ export class IsmnDepthSettingsComponent implements OnInit, OnDestroy {
           this.readInto(model, (top, bottom) => {
             this.topTolerance = top;
             this.bottomTolerance = bottom;
+            this.updateFollowing();
           });
         }
       });
@@ -112,16 +134,26 @@ export class IsmnDepthSettingsComponent implements OnInit, OnDestroy {
     // a limit quoted from the old range no longer holds; if the new one is too
     // narrow, committing it raises a notice of its own
     this.toleranceNotice = null;
+    // Following tolerances move with every step, not just once it settles,
+    // so the fields never disagree with the card. That is safe on a
+    // half-typed value since they are worked out afresh from each one;
+    // custom tolerances are only fitted on commit, as cutting them down to a
+    // passing value would lose them (see fitTolerancesToRange).
+    if (this.isMergeEnabled() && this.tolerancesFollow) {
+      this.setTolerancesToRecommendation();
+    }
     this.depthEdited$.next();
   }
 
   onTopToleranceEdited(value: number | null): void {
     this.topTolerance = this.withinLimit('top', value, this.topToleranceInput);
+    this.updateFollowing();
     this.tolerancesEdited$.next();
   }
 
   onBottomToleranceEdited(value: number | null): void {
     this.bottomTolerance = this.withinLimit('bottom', value, this.bottomToleranceInput);
+    this.updateFollowing();
     this.tolerancesEdited$.next();
   }
 
@@ -201,15 +233,37 @@ export class IsmnDepthSettingsComponent implements OnInit, OnDestroy {
     // and stepping by 0.01 lands on values like 0.11000000000000001
     const from = this.round(this.depthFrom);
     const to = this.round(this.depthTo);
+
+    // Settle the tolerances first: writing the depth below re-reads whether
+    // they follow (see ngOnInit), which has to see them already moved.
+    if (this.isMergeEnabled()) {
+      if (this.tolerancesFollow) {
+        this.setTolerancesToRecommendation();
+      } else {
+        this.fitTolerancesToRange();
+      }
+    }
+
     model.parameters$.next(`${from},${to}`);
     this.depthSelectionChanged.emit(`${from};${to}`);
-    this.fitTolerancesToRange();
+
+    // Only when they moved: every blur commits the depth again, and each
+    // commit reloads the station map.
+    if (this.isMergeEnabled() && !this.tolerancesCommitted()) {
+      this.commitTolerances();
+    }
+  }
+
+  private tolerancesCommitted(): boolean {
+    const committed = this.tolerancesFilterModel$?.value?.parameters$.value;
+    return committed === `${this.round(this.topTolerance)},${this.round(this.bottomTolerance)}`;
   }
 
   /**
-   * A narrower depth range can leave the two bands overlapping. Cut both
-   * tolerances down in proportion, rounding down, so they fit again and the
-   * split between them is kept.
+   * A narrower depth range can leave custom tolerances overlapping. Cut both
+   * down in proportion, rounding down, so they fit again and the split
+   * between them is kept. (Following ones never need this; they are simply
+   * worked out again for the new range.)
    *
    * An empty or inverted range is left alone: that is mostly a field caught
    * halfway through being retyped, and shrinking to fit it would zero the
@@ -217,9 +271,6 @@ export class IsmnDepthSettingsComponent implements OnInit, OnDestroy {
    * if it is left that way.
    */
   private fitTolerancesToRange(): void {
-    if (!this.isMergeEnabled()) {
-      return;
-    }
     const range = this.rangeCm();
     const top = this.toCm(this.topTolerance);
     const bottom = this.toCm(this.bottomTolerance);
@@ -233,7 +284,6 @@ export class IsmnDepthSettingsComponent implements OnInit, OnDestroy {
     this.toleranceNotice =
       'The depth range is now too narrow for the tolerances, so both were ' +
       'reduced to keep the bands from overlapping.';
-    this.commitTolerances();
   }
 
   private commitTolerances(): void {
@@ -272,15 +322,89 @@ export class IsmnDepthSettingsComponent implements OnInit, OnDestroy {
     }
     model.enabled = enabled;
     if (enabled) {
-      // start from two bands that share the range evenly, each tolerance half
-      // of it rounded down to the 0.01 m the fields step in, so the bands meet
-      // in the middle at most and never overlap
-      const half = Math.floor(Math.max(0, this.rangeCm()) / 2) / 100;
-      this.topTolerance = half;
-      this.bottomTolerance = half;
+      // always start from the recommendation, following the depth
+      this.useRecommendedValues();
     }
     this.toleranceNotice = null;
     this.commitTolerances();
+  }
+
+  /** "Use recommended": back to the recommendation, and following again */
+  useRecommendation(): void {
+    this.useRecommendedValues();
+    this.toleranceNotice = null;
+    this.commitTolerances();
+  }
+
+  private useRecommendedValues(): void {
+    // set outright rather than via setTolerancesToRecommendation: on an
+    // empty or inverted range that keeps the old values, where this gives
+    // 0 and 0, still following, so they move out as soon as the range is
+    // fixed
+    const recommended = this.recommendedCm();
+    this.topTolerance = recommended.top / 100;
+    this.bottomTolerance = recommended.bottom / 100;
+    this.tolerancesFollow = true;
+  }
+
+  /**
+   * Values only; committing is up to the caller. An empty or inverted range
+   * keeps the last ones: it is mostly a field caught halfway through being
+   * retyped, and they move on from there once it is a range again.
+   */
+  private setTolerancesToRecommendation(): void {
+    if (this.rangeCm() <= 0) {
+      return;
+    }
+    const recommended = this.recommendedCm();
+    this.topTolerance = recommended.top / 100;
+    this.bottomTolerance = recommended.bottom / 100;
+  }
+
+  /**
+   * Re-reads whether the tolerances follow, from the values. An empty or
+   * inverted range has no recommendation to compare with, so the last
+   * answer stands until it is a range again.
+   */
+  private updateFollowing(): void {
+    if (this.rangeCm() <= 0) {
+      return;
+    }
+    const recommended = this.recommendedCm();
+    this.tolerancesFollow = this.toCm(this.topTolerance) === recommended.top
+      && this.toCm(this.bottomTolerance) === recommended.bottom;
+  }
+
+  /**
+   * Whenever merging is on: saying the tolerances follow the depth while
+   * they do, offering the recommendation back once they do not. Hidden while
+   * the range is empty or inverted, which has nothing to recommend and its
+   * own warnings.
+   */
+  showRecommendation(): boolean {
+    return this.isMergeEnabled() && this.rangeCm() > 0;
+  }
+
+  /** the recommended tolerance for one edge at the current depth, e.g. "0.03 m" */
+  recommendedToleranceLabel(edge: BandEdge): string {
+    return `${this.trim(this.recommendedCm()[edge] / 100)} m`;
+  }
+
+  /**
+   * The recommended tolerances for the current depth span, as their shares
+   * of it rounded to the whole centimetre (0.01 m, what the fields step in);
+   * a half rounds up, so 25 % of 0.1 m is 0.03 m.
+   *
+   * At 25 % and 50 % the rounding can never make the bands overlap, but the
+   * bottom one is held to the room the top one leaves all the same, so other
+   * shares configured above cannot either.
+   */
+  private recommendedCm(): Record<BandEdge, number> {
+    const range = Math.max(0, this.rangeCm());
+    const share = (edge: BandEdge) =>
+      Math.round(range * RECOMMENDED_TOLERANCE_PERCENT[edge] / 100);
+    const top = Math.min(range, share('top'));
+    return {top, bottom: Math.min(range - top, share('bottom'))};
   }
 
   /** e.g. "0-0.1 m", shown next to the depth arrows */

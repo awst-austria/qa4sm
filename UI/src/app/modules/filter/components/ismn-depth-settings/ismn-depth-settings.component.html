@@ -147,6 +147,42 @@
         The top and bottom bands overlap. Reduce a tolerance until they no
         longer do.
       </div>
+
+      <!-- Guidance rather than state, so it comes after the warnings. One
+           card in the same place either way, so editing a tolerance changes
+           its wording rather than making it appear or vanish; custom
+           tolerances are a choice, not a fault, so it is never styled as a
+           warning. -->
+      <div *ngIf="showRecommendation()" class="depth-suggestion mt-3">
+        <span class="pi pi-lightbulb depth-suggestion-icon" aria-hidden="true"></span>
+        <span class="depth-suggestion-text">
+          <ng-container *ngIf="tolerancesFollow; else customTolerances">
+            Tolerances follow the depth span:
+            top {{ recommendedPercent.top }} % ({{ recommendedToleranceLabel('top') }}),
+            bottom {{ recommendedPercent.bottom }} % ({{ recommendedToleranceLabel('bottom') }}).
+          </ng-container>
+          <ng-template #customTolerances>
+            Custom tolerances. Recommended:
+            top {{ recommendedPercent.top }} % ({{ recommendedToleranceLabel('top') }}),
+            bottom {{ recommendedPercent.bottom }} % ({{ recommendedToleranceLabel('bottom') }})
+            of the depth span.
+          </ng-template>
+        </span>
+        <span class="pi pi-question-circle help-field"
+              pTooltip="Soil moisture at nearby depths is often closely correlated, so
+                        tolerances let neighbouring sensors in. More tolerance means
+                        more sensors, but less certainty they represent your exact
+                        layer."
+              tooltipPosition="bottom">
+        </span>
+        <p-button *ngIf="!tolerancesFollow"
+                  class="depth-suggestion-action"
+                  label="Use recommended"
+                  size="small"
+                  [outlined]="true"
+                  (onClick)="useRecommendation()">
+        </p-button>
+      </div>
     </ng-container>
 
   </div>
