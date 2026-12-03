@@ -9,7 +9,6 @@ from pygeobase.io_base import GriddedBase
 from validator.models import DataFilter, ValidationRun
 from validator.validation import globals
 from validator.validation.readers import ReaderWithTsExtension
-from smap_io.interface import ReaderWithExtension_SMAP
 
 __logger = logging.getLogger(__name__)
 
@@ -171,7 +170,7 @@ def create_jobs(
 
     # if we've got data on a grid, process one cell at a time
     if isinstance(reader, GriddedBase) or isinstance(reader,
-                                                     ReaderWithTsExtension) or isinstance(reader, ReaderWithExtension_SMAP):
+                                                     ReaderWithTsExtension):
         cells = reader.grid.get_cells()
 
         jobs = []
