@@ -1,0 +1,81 @@
+@use 'sass:color';
+@use 'src/style.variables' as *;
+
+.merge-layers {
+  font-size: 0.9rem;
+}
+
+// The grid row animates between 0fr and 1fr, which opens the panel to its
+// natural height without measuring it. Visibility follows so the collapsed
+// checkboxes drop out of the tab order, flipping to hidden only once the
+// close has finished.
+.merge-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition: grid-template-rows 0.2s ease, visibility 0s linear 0.2s;
+
+  &.expanded {
+    grid-template-rows: 1fr;
+    visibility: visible;
+    transition: grid-template-rows 0.2s ease, visibility 0s linear 0s;
+  }
+}
+
+// overflow is what hides the rows mid-animation. The side padding, cancelled
+// by the margin, keeps the checkbox focus ring from being clipped with them.
+.merge-body-inner {
+  min-height: 0;
+  overflow: hidden;
+  padding: 0 4px;
+  margin: 0 -4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .merge-body,
+  .merge-body.expanded {
+    transition: none;
+  }
+}
+
+.layer-weight {
+  color: $font-color-muted;
+  font-variant-numeric: tabular-nums;
+  min-width: 3rem;
+  text-align: right;
+}
+
+// heads the column of percentages; muted like the values, and a shade smaller
+// so it reads as a label rather than another row
+.layer-weight-header {
+  font-size: 0.78rem;
+}
+
+.merge-summary {
+  background: $base-color-transparent;
+  border-radius: 4px;
+}
+
+// the same box turned into the "at least two layers" warning
+.merge-summary.merge-warning {
+  background: color.change($warning-text, $alpha: 0.1);
+  color: $warning-text;
+}
+
+@media (prefers-color-scheme: dark) {
+  .merge-summary.merge-warning {
+    background: color.change($warning-text, $alpha: 0.2);
+    color: color.mix(white, $warning-text, 45%);
+  }
+}
+
+.merge-gap-note,
+.merge-output-note {
+  color: $font-color-muted;
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+
+.merge-output-note code {
+  color: $font-color-base;
+}

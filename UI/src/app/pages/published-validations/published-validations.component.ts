@@ -59,7 +59,7 @@ export class PublishedValidationsComponent implements OnInit, OnDestroy {
     private facade: ValidationRunFacade,
     private authService: AuthService,
     private router: Router,
-    private toastService: ToastService
+    private toastService: ToastService,
   ) {}
 
   ngOnInit(): void {
@@ -165,6 +165,12 @@ export class PublishedValidationsComponent implements OnInit, OnDestroy {
   // View Results page
   ViewResults(row: any) {
     this.router.navigate(['/validation-result', row.id]);
+  }
+
+  // Load settings of a published validation and redirect to validate page
+  loadSettings(row: any, event: Event): void {
+    event.stopPropagation();
+    this.router.navigate(['/validate'], { queryParams: { validation_id: row.id } });
   }
 
   ngOnDestroy(): void {

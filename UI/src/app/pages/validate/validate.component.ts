@@ -8,6 +8,7 @@ import { DatasetVariableService } from '../../modules/core/services/dataset/data
 import {
   DatasetConfigModel,
   ISMN_DEPTH_FILTER_ID,
+  ISMN_TOLERANCES_FILTER_ID,
   ISMN_NETWORK_FILTER_ID,
   SMAP_L3_STATIC_WATER_FILTER_ID,
   SMAP_L3_V9_VWC_FILTER_ID,
@@ -60,6 +61,8 @@ import { CustomHttpError } from '../../modules/core/services/global/http-error.s
 
 
 const MAX_DATASETS_FOR_VALIDATION = 6;  // TODO: this should come from either config file or the database
+const ISMN_FRM_FILTER_NAME = 'FIL_ISMN_FRM_representative';
+const FRM_DEPTH_WARNING = 'FRM-classification not available below 10 cm depth.';
 
 //NOTE the maximum number of datasets is already defined in the backend, maybe it could be used here?
 // from validator.validation.globals import MAX_NUM_DS_PER_VAL_RUN;
@@ -90,6 +93,7 @@ export class ValidateComponent implements OnInit, AfterViewInit {
   noVersion = signal(false);
   noFilters = signal(false);
   validationDisabledMessage = new BehaviorSubject(''); // can not be signal, because it is used in html
+  loadedFromLegacyBiasRun = signal(false);
 
   defMaxLon = 48.3;
   defMinLon = -11.2;
@@ -179,6 +183,7 @@ export class ValidateComponent implements OnInit, AfterViewInit {
   }
 
   private onGetValidationConfigNext(valrun: ValidationRunConfigDto): void {
+    this.loadedFromLegacyBiasRun.set(valrun.bias_candidate_minus_reference !== true);
     this.modelFromValidationConfig(valrun);
 
     setTimeout(() => {
@@ -196,6 +201,7 @@ export class ValidateComponent implements OnInit, AfterViewInit {
   }
 
   private setDefaultDatasetSettings(): void {
+    this.loadedFromLegacyBiasRun.set(false);
     this.resetValidationModel();
     of({}).pipe(delay(0)).subscribe(() => {
       this.setDefaultGeographicalRange();
@@ -227,12 +233,56 @@ export class ValidateComponent implements OnInit, AfterViewInit {
     return message.toString();
   }
 
+  private buildValidationConfig(): ValidationRunConfigDto {
+    // prepare the dataset dtos (dataset, version, variable and filter settings)
+    const datasets: ValidationRunDatasetConfigDto[] = this.validationModel.datasetConfigurations
+      .map(datasetConfig => datasetConfig.toValRunDatasetConfigDto());
+
+    // prepare metrics
+    const metricDtos: ValidationRunMetricConfigDto[] = this.validationModel.metrics
+      .map(metric => metric.toValidationRunMetricDto());
+
+    // build anomalies_from / anomalies_to
+    const anomaliesMethod = this.validationModel.anomalies.method$.getValue();
+    const fromYear = this.validationModel.anomalies.anomaliesFrom();
+    const toYear = this.validationModel.anomalies.anomaliesTo();
+
+    let anomaliesFrom: Date = null;
+    let anomaliesTo: Date = null;
+    if (anomaliesMethod === ANOMALIES_CLIMATOLOGY && fromYear && toYear) {
+      // Use UTC-based dates to avoid local→UTC shift
+      anomaliesFrom = new Date(Date.UTC(fromYear, 0, 1, 0, 0, 0));      // 1 Jan, 00:00 UTC
+      anomaliesTo   = new Date(Date.UTC(toYear, 11, 31, 23, 59, 59));   // 31 Dec, 23:59:59 UTC
+    }
+
+    return {
+      dataset_configs: datasets,
+      interval_from: this.validationModel.validationPeriodModel.intervalFrom$.getValue(),
+      interval_to: this.validationModel.validationPeriodModel.intervalTo$.getValue(),
+      min_lat: this.validationModel.spatialSubsetModel.minLat$.getValue(),
+      min_lon: this.validationModel.spatialSubsetModel.minLon$.getValue(),
+      max_lat: this.validationModel.spatialSubsetModel.maxLat$.getValue(),
+      max_lon: this.validationModel.spatialSubsetModel.maxLon$.getValue(),
+      metrics: metricDtos,
+      intra_annual_metrics: this.validationModel.intraAnnualMetrics,
+      anomalies_method: anomaliesMethod,
+      anomalies_from: anomaliesFrom,
+      anomalies_to: anomaliesTo,
+      scaling_method: this.validationModel.scalingMethod.methodName,
+      scale_to: '0',
+      name_tag: this.validationModel.nameTag$.getValue(),
+      temporal_matching: this.validationModel.temporalMatchingModel.size$.getValue(),
+      val_type: this.validationModel.valType
+    };
+  }
+
   private modelFromValidationConfig(validationRunConfig: ValidationRunConfigDto): void {
     // Prepare dataset config
     validationRunConfig.dataset_configs.forEach(datasetConfig => {
       const newDatasetConfigModel = new DatasetConfigModel(
         new DatasetComponentSelectionModel(null, null, null),
         null,
+        new BehaviorSubject(null),
         new BehaviorSubject(null),
         new BehaviorSubject(null),
         new BehaviorSubject(null),
@@ -247,6 +297,7 @@ export class ValidateComponent implements OnInit, AfterViewInit {
         new BehaviorSubject(false)
       );
       this.validationModel.datasetConfigurations.push(newDatasetConfigModel);
+      this.restoreMergedLayers(newDatasetConfigModel, datasetConfig);
       this.versionService.getVersionById(datasetConfig.version_id).subscribe({
         next: versionDto => {
           newDatasetConfigModel.datasetModel.selectedVersion = versionDto;
@@ -272,6 +323,11 @@ export class ValidateComponent implements OnInit, AfterViewInit {
                 }
                 if (paramFilter.id === ISMN_DEPTH_FILTER_ID) {
                   datasetConfigModel.ismnDepthFilter$.value.parameters$.next(paramFilter.parameters);
+                }
+                if (paramFilter.id === ISMN_TOLERANCES_FILTER_ID) {
+                  // presence in a saved config means merging was activated
+                  datasetConfigModel.ismnTolerancesFilter$.value.enabled = true;
+                  datasetConfigModel.ismnTolerancesFilter$.value.parameters$.next(paramFilter.parameters);
                 }
                 if (paramFilter.id == SMAP_L3_V9_VWC_FILTER_ID){
                   datasetConfigModel.vegetationWaterFilter$.value.parameters$.next(paramFilter.parameters);
@@ -411,6 +467,29 @@ export class ValidateComponent implements OnInit, AfterViewInit {
     return itDoes;
   }
 
+  /**
+   * FRM classes are only assigned down to 10 cm, so restricting a dataset to
+   * representative sensors and merging its stations across depths exclude each
+   * other. While one is on, the other shows the same warning; the child
+   * disables its checkbox only while that checkbox is off, so a saved
+   * validation that has both on can still be untangled from either side.
+   */
+  basicFilterBlockedReason(config: DatasetConfigModel, filter: FilterModel): string | null {
+    if (filter.filterDto.name === ISMN_FRM_FILTER_NAME && config.ismnTolerancesFilter$.value?.enabled) {
+      return FRM_DEPTH_WARNING;
+    }
+    return null;
+  }
+
+  /** the other half of the rule above */
+  mergeStationsBlockedReason(config: DatasetConfigModel): string | null {
+    const frmFilter = config.basicFilters.find(filter => filter.filterDto.name === ISMN_FRM_FILTER_NAME);
+    if (frmFilter?.enabled) {
+      return FRM_DEPTH_WARNING;
+    }
+    return null;
+  }
+
   addDatasetToValidate(defaultDatasetName = 'C3S_combined', defaultVersionName = undefined, userData = true,
                        spatialReference = false, temporalReference = false, scalingReference = false): void {
     this.addDataset(this.validationModel.datasetConfigurations, defaultDatasetName, defaultVersionName, userData,
@@ -422,6 +501,7 @@ export class ValidateComponent implements OnInit, AfterViewInit {
     const model = new DatasetConfigModel(
       new DatasetComponentSelectionModel(null, null, null),
       null,
+      new BehaviorSubject(null),
       new BehaviorSubject(null),
       new BehaviorSubject(null),
       new BehaviorSubject(null),
@@ -496,6 +576,32 @@ export class ValidateComponent implements OnInit, AfterViewInit {
   }
 
 
+  /**
+   * Puts a saved layer-merge selection back on the model when a validation is
+   * reloaded into the form. The backend has already dropped any layer that no
+   * longer belongs to the version, so anything arriving here is usable; fewer
+   * than two simply means the run did not merge.
+   */
+  private restoreMergedLayers(model: DatasetConfigModel,
+                              datasetConfig: ValidationRunDatasetConfigDto): void {
+    model.mergeWeighted$.next(datasetConfig.merge_weighted ?? true);
+
+    const mergedIds = datasetConfig.merged_variable_ids ?? [];
+    if (mergedIds.length < 2) {
+      model.mergedVariables$.next([]);
+      model.mergeEnabled$.next(false);
+      return;
+    }
+
+    // the ticks go on before the checkbox, so turning merging on never shows
+    // the "at least two layers" warning for an instant
+    forkJoin(mergedIds.map(id => this.variableService.getVariableById(id)))
+      .subscribe(variables => {
+        model.mergedVariables$.next(variables.sort((a, b) => a.depth_from - b.depth_from));
+        model.mergeEnabled$.next(true);
+      });
+  }
+
   private loadFiltersForModel(model: DatasetConfigModel, reloadingSettings = false): ReplaySubject<DatasetConfigModel> {
     const updatedModel$ = new ReplaySubject<DatasetConfigModel>();
 
@@ -513,6 +619,7 @@ export class ValidateComponent implements OnInit, AfterViewInit {
     model.smosRfiFilter$.next(null);
     model.ismnNetworkFilter$.next(null);
     model.ismnDepthFilter$.next(null);
+    model.ismnTolerancesFilter$.next(null);
     model.smosChi2Filter$.next(null);
     model.vegetationWaterFilter$.next(null);
     model.staticWaterFilter$.next(null);
@@ -595,6 +702,22 @@ export class ValidateComponent implements OnInit, AfterViewInit {
               new BehaviorSubject<string>(filter.default_parameter)));
           } else {
             model.ismnDepthFilter$ = new BehaviorSubject<FilterModel>(new FilterModel(
+              filter,
+              false,
+              false,
+              new BehaviorSubject<string>(filter.default_parameter))
+            );
+          }
+        } else if (filter.id === ISMN_TOLERANCES_FILTER_ID) {
+          // optional filter: starts disabled, the user opts in to enable sensor merging
+          if (model.ismnTolerancesFilter$) {
+            model.ismnTolerancesFilter$.next(new FilterModel(
+              filter,
+              false,
+              false,
+              new BehaviorSubject<string>(filter.default_parameter)));
+          } else {
+            model.ismnTolerancesFilter$ = new BehaviorSubject<FilterModel>(new FilterModel(
               filter,
               false,
               false,
@@ -692,6 +815,24 @@ export class ValidateComponent implements OnInit, AfterViewInit {
     }
   }
 
+  /**
+   * Picking a variable from the dropdown by hand ends any layer merge for that
+   * dataset. While layers are merged the output column is derived from them, so
+   * a hand-picked variable and a merge selection cannot both be honoured -
+   * the backend would keep deriving the column from the ticks and quietly
+   * ignore the dropdown. The dropdown is locked while the "Merge layers"
+   * checkbox is on, so this is a safety net: clearing the merge makes the
+   * dropdown mean what it says again.
+   */
+  onVariableSelected(config: DatasetConfigModel): void {
+    if (config.mergedVariables$.value.length) {
+      config.mergedVariables$.next([]);
+    }
+    if (config.mergeEnabled$.value) {
+      config.mergeEnabled$.next(false);
+    }
+  }
+
   onDatasetChange(datasetConfig: DatasetComponentSelectionModel): void {
     const isThereISMN = this.getISMN(this.validationModel.datasetConfigurations).length !== 0;
     this.validationModel.datasetConfigurations.forEach(config => {
@@ -724,6 +865,13 @@ export class ValidateComponent implements OnInit, AfterViewInit {
     this.updateMap();
   }
 
+  onIsmnTolerancesSelectionChange(tolerances: string): void {
+    // while merging is on, the tolerances widen the depth range the stations
+    // are searched in; ticking or unticking merging also lands here, which
+    // puts the widening in or takes it back out
+    this.updateMap();
+  }
+
   onBasicFilterMapUpdate($event): void {
     if ($event) {
       this.updateMap()
@@ -738,7 +886,7 @@ export class ValidateComponent implements OnInit, AfterViewInit {
             let filteredGeoJson: any = JSON.parse(value);
 
             if (config.ismnDepthFilter$.value != null) {
-              filteredGeoJson = this.ismnDepthFilter(config.ismnDepthFilter$.value.parameters$.value, filteredGeoJson);
+              filteredGeoJson = this.ismnDepthFilter(this.ismnSearchDepth(config), filteredGeoJson);
             }
             if (config.ismnNetworkFilter$.value != null) {
               filteredGeoJson = this.ismnNetworkFilter(config.ismnNetworkFilter$.value.parameters$.value, filteredGeoJson);
@@ -746,7 +894,7 @@ export class ValidateComponent implements OnInit, AfterViewInit {
 
 
             config.basicFilters.forEach(filter => {
-              if (filter.filterDto.name === 'FIL_ISMN_FRM_representative' && filter.enabled) {
+              if (filter.filterDto.name === ISMN_FRM_FILTER_NAME && filter.enabled) {
                 filteredGeoJson = this.ismnFrmFilter(filteredGeoJson)
               }
             })
@@ -767,6 +915,26 @@ export class ValidateComponent implements OnInit, AfterViewInit {
       });
     });
 
+  }
+
+  /**
+   * The "from,to" depth range the backend searches for ISMN sensors in. While
+   * stations are merged into a profile average, it widens the chosen range by
+   * the top tolerance upwards (never above the surface) and by the bottom
+   * tolerance downwards, so the map shows the same candidate sensors.
+   */
+  private ismnSearchDepth(config: DatasetConfigModel): string {
+    const depth = config.ismnDepthFilter$.value.parameters$.value;
+    const tolerances = config.ismnTolerancesFilter$?.value;
+    if (!tolerances?.enabled) {
+      return depth;
+    }
+    const [from, to] = (depth ?? '').split(',').map(Number);
+    const [top, bottom] = (tolerances.parameters$.value ?? '').split(',').map(Number);
+    if ([from, to, top, bottom].some(isNaN)) {
+      return depth;
+    }
+    return `${Math.max(0, from - top)},${to + bottom}`;
   }
 
   private ismnDepthFilter(filter: string, geoJson: any): any {
@@ -837,74 +1005,20 @@ export class ValidateComponent implements OnInit, AfterViewInit {
     return this.validationModel.datasetConfigurations.length >= MAX_DATASETS_FOR_VALIDATION;
   }
 
-  public startValidation(checkForExistingValidation: boolean): void {
+  downloadConfiguration(): void {
+    const date = new Date().toISOString().slice(0, 10);
+    this.validationConfigService.downloadConfiguration(
+      this.buildValidationConfig(), `qa4sm_config_${date}.json`);
+  }
 
+  public startValidation(checkForExistingValidation: boolean): void {
     if (!this.authService.authenticated.value) {
       this.toastService.showErrorWithHeader('Cannot start validation', 'You must be logged in to start a validation.');
       this.authService.switchLoginModal(true, 'Please log in to start validation');
       return;
     }
 
-    // prepare the dataset dtos (dataset, version, variable and filter settings)
-    const datasets: ValidationRunDatasetConfigDto[] = [];
-    this.validationModel.datasetConfigurations.forEach(datasetConfig => {
-      datasets.push(datasetConfig.toValRunDatasetConfigDto());
-    });
-
-    // prepare metrics
-    const metricDtos: ValidationRunMetricConfigDto[] = [];
-
-    this.validationModel.metrics.forEach(metric => {
-      metricDtos.push(metric.toValidationRunMetricDto());
-    });
-
-    this.validationModel.referenceConfigurations.spatial =
-      this.validationModel.datasetConfigurations.find(datasetConfig => datasetConfig.spatialReference$);
-    this.validationModel.referenceConfigurations.temporal =
-      this.validationModel.datasetConfigurations.find(datasetConfig => datasetConfig.temporalReference$);
-    this.validationModel.referenceConfigurations.scaling =
-      this.validationModel.datasetConfigurations.find(datasetConfig => datasetConfig.scalingReference$);
-
-
-    // build anomalies_from / anomalies_to
-    const anomaliesMethod = this.validationModel.anomalies.method$.getValue();
-    let anomaliesFrom: Date = null;
-    let anomaliesTo: Date = null;
-
-    const fromYear = this.validationModel.anomalies.anomaliesFrom();
-    const toYear   = this.validationModel.anomalies.anomaliesTo();
-
-    if (anomaliesMethod === ANOMALIES_CLIMATOLOGY && fromYear && toYear) {
-      // Use UTC-based dates to avoid local→UTC shift
-      anomaliesFrom = new Date(Date.UTC(fromYear, 0, 1, 0, 0, 0));          // 1 Jan, 00:00 UTC
-      anomaliesTo   = new Date(Date.UTC(toYear, 11, 31, 23, 59, 59));       // 31 Dec, 23:59:59 UTC
-    } else {
-      anomaliesFrom = null;
-      anomaliesTo   = null;
-    }
-
-
-
-    const newValidation: ValidationRunConfigDto = {
-      dataset_configs: datasets,
-      interval_from: this.validationModel.validationPeriodModel.intervalFrom$.getValue(),
-      interval_to: this.validationModel.validationPeriodModel.intervalTo$.getValue(),
-      min_lat: this.validationModel.spatialSubsetModel.minLat$.getValue(),
-      min_lon: this.validationModel.spatialSubsetModel.minLon$.getValue(),
-      max_lat: this.validationModel.spatialSubsetModel.maxLat$.getValue(),
-      max_lon: this.validationModel.spatialSubsetModel.maxLon$.getValue(),
-      metrics: metricDtos,
-      intra_annual_metrics: this.validationModel.intraAnnualMetrics,
-      anomalies_method: anomaliesMethod,
-      anomalies_from: anomaliesFrom,
-      anomalies_to: anomaliesTo,
-      scaling_method: this.validationModel.scalingMethod.methodName,
-      scale_to: '0',
-      name_tag: this.validationModel.nameTag$.getValue(),
-      temporal_matching: this.validationModel.temporalMatchingModel.size$.getValue(),
-      val_type: this.validationModel.valType
-    };
-    this.validationConfigService.startValidation(newValidation, checkForExistingValidation)
+    this.validationConfigService.startValidation(this.buildValidationConfig(), checkForExistingValidation)
       .subscribe(this.startValidationObserver);
   }
 
@@ -1113,9 +1227,13 @@ export class ValidateComponent implements OnInit, AfterViewInit {
   disableValidateButton(validationModel): boolean {
     const noneVariable = validationModel.datasetConfigurations
       .filter(config => config.datasetModel?.selectedVariable?.short_name === '--none--').length !== 0;
+    const mergeIncomplete = validationModel.datasetConfigurations
+      .some((config: DatasetConfigModel) => config.isMergeIncomplete());
     let message = 'You can not start a validation, ';
     if (noneVariable) {
       message += 'because one of the chosen dataset has no variable assigned.'
+    } else if (mergeIncomplete) {
+      message += 'because layer merging is switched on with fewer than two layers ticked.'
     } else if (this.noIsmnPoints()) {
       message += 'because there are not ISMN points available for comparison.'
     } else if (this.noVersion()) {
@@ -1126,7 +1244,7 @@ export class ValidateComponent implements OnInit, AfterViewInit {
       message += 'because we could not fetch filters properly.'
     }
     this.validationDisabledMessage.next(message);
-    return noneVariable || this.noIsmnPoints() || this.noVariable() || this.noVersion() || this.noFilters()
+    return noneVariable || mergeIncomplete || this.noIsmnPoints() || this.noVariable() || this.noVersion() || this.noFilters()
   }
 
   public checkIsmnPoints(evt): void {

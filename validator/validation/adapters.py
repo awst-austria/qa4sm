@@ -2,8 +2,128 @@ import warnings
 import numpy as np
 import pandas as pd
 from scipy.stats import theilslopes
+from pytesmo.validation_framework.metric_calculators import \
+    PairwiseIntercomparisonMetrics
 from pytesmo.validation_framework.metric_calculators_adapters import SubsetsMetricsAdapter
+from pytesmo.validation_framework.adapters import BasicAdapter, \
+    ColumnCombineAdapter
 
+
+class LayerMergeAdapter(ColumnCombineAdapter):
+    """
+    Folds several depth-layer columns of one dataset into a single series.
+
+    Same constructor as the parent, but ``_adapt`` does one matrix product
+    instead of a Python call per timestamp.
+
+    The coefficients in ``func_kwargs['c']`` are already fully normalised and
+    carry any kg/m² -> m³/m³ conversion, so the merge must not normalise again.
+    ``skipna=False`` keeps the required semantics: a timestamp survives only if
+    every contributing layer has data there.
+
+    Two deliberate departures from the parent, worth knowing before reusing
+    this: it calls ``BasicAdapter._adapt`` directly, because ``super()._adapt``
+    *is* the slow row-wise path; and it ignores ``func`` entirely, reading the
+    coefficients instead. It is the layer merge, not a general column combiner.
+    """
+
+    def _adapt(self, data):
+        data = BasicAdapter._adapt(self, data)
+
+        # keep the parent's contract for the empty case
+        if data.empty:
+            data[self.new_name] = None
+            return data
+
+        columns = data.columns if self.columns is None else self.columns
+        coefficients = self.func_kwargs['c']
+
+        data[self.new_name] = (data[columns] * coefficients).sum(
+            axis=1, skipna=False)
+
+        return data
+
+
+class MergeSensorsAdapter(BasicAdapter):
+    """
+    Wraps the (filtered/adapted) ISMN reference reader. When reading a
+    primary sensor that has merged sensors registered in `_merge_sensors`
+    on the underlying ISMN_Interface (set per job by
+    validation.register_station_selection from the `other_ids` job metadata),
+    reads each merged
+    sensor through the same filter/adapter chain and averages the
+    requested variable across sensors, keeping only timestamps where all
+    of them have data. If any sensor of a merged station (primary
+    included) has no data after filtering, the whole station is read as
+    empty, so that the validation reports it as "not enough data".
+    Gpis registered in `_selection_failed` (stations that failed the
+    tolerance selection) are read as empty in the same way.
+    """
+
+    def __init__(self, cls, variable, read_name=None):
+        """
+        Parameters
+        ----------
+        cls: object
+            The fully filtered/adapted ISMN reader to wrap.
+        variable: str
+            Short name of the variable column to read and average.
+        read_name: str, optional
+            See :class:`pytesmo.validation_framework.adapters.BasicAdapter`.
+        """
+        super().__init__(cls, read_name=read_name)
+        self.variable = variable
+
+        base_reader = cls
+        while hasattr(base_reader, "cls"):
+            base_reader = base_reader.cls
+        self._base_reader = base_reader
+
+    def _empty(self):
+        return pd.DataFrame(columns=[self.variable],
+                            index=pd.DatetimeIndex([]), dtype=float)
+
+    def _has_data(self, data):
+        return data is not None and not data.empty \
+            and self.variable in data.columns
+
+    def _read_merged(self, read_func, gpi, *args, **kwargs):
+        if int(gpi) in getattr(self._base_reader, "_selection_failed", set()):
+            return self._empty()
+
+        primary = read_func(gpi, *args, **kwargs)
+
+        other_ids = getattr(self._base_reader, "_merge_sensors", {}).get(
+            int(gpi), [])
+        if not other_ids:
+            return primary
+
+        # every merged sensor must have data after filtering, otherwise the
+        # station is read as empty (reported as "not enough data") instead
+        # of being averaged over the remaining sensors only
+        if not self._has_data(primary):
+            return self._empty()
+
+        dfs = [primary[[self.variable]]]
+        for other_id in other_ids:
+            other = read_func(other_id, *args, **kwargs)
+            if not self._has_data(other):
+                return self._empty()
+            dfs.append(other[[self.variable]])
+
+        # keep only timestamps where all sensors have a value (exact match,
+        # no temporal tolerance), then average across sensors
+        merged = pd.concat(dfs, axis=1, join="inner").dropna()
+        averaged = merged.mean(axis=1)
+        return averaged.to_frame(self.variable)
+
+    def read(self, *args, **kwargs):
+        return self._read_merged(self.cls.read, *args, **kwargs)
+
+    def _adapt_custom(self, *args, **kwargs):
+        return self._read_merged(
+            getattr(self.cls, self.read_name), *args, **kwargs)
+    
 class StabilityMetricsAdapter(SubsetsMetricsAdapter):
     """
     Extend SubsetsMetricsAdapter to calculate additional stability metrics 
@@ -137,3 +257,41 @@ class StabilityMetricsAdapter(SubsetsMetricsAdapter):
                 warnings.warn(f"Failed to calculate Theil-Sen slope for {metric_name}: {e}")
 
         return stability_results
+
+
+class CandidateMinusReferencePairwiseMetrics(PairwiseIntercomparisonMetrics):
+    """
+    PairwiseIntercomparisonMetrics that reports BIAS as
+    mean(candidate) - mean(reference).
+
+    pytesmo computes BIAS as mean(first column) - mean(second column), and the
+    validation framework passes each pair sorted by dataset name, so the
+    spatial reference ("0-...") is always the first column. The bias and its
+    confidence interval are therefore negated here, after the parent has
+    computed them.
+
+    The input columns are deliberately not swapped instead: every other pairwise
+    metric is symmetric in its two inputs, but pytesmo's Welford covariance
+    update is not symmetric in floating point, so a swap would change R, RMSD,
+    urmsd and the mse terms in their last bits. Negating afterwards keeps them
+    bit-identical to the parent.
+
+    Wrapped by the intra-annual and stability adapters, the subset BIAS values
+    and the stability slope of BIAS follow the same convention.
+    """
+
+    def calc_metrics(self, data, gpi_info):
+        # parameter names must stay `data` and `gpi_info`, callers pass them as
+        # keywords
+        result = super().calc_metrics(data, gpi_info)
+
+        # new arrays, so neither the result template nor the parent's arrays
+        # are modified in place; NaN stays NaN
+        result["BIAS"] = -result["BIAS"]
+        if "BIAS_ci_lower" in result and "BIAS_ci_upper" in result:
+            lower = result["BIAS_ci_lower"]
+            upper = result["BIAS_ci_upper"]
+            result["BIAS_ci_lower"] = -upper
+            result["BIAS_ci_upper"] = -lower
+
+        return result
