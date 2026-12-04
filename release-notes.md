@@ -1,3 +1,34 @@
+QA4SM v5.0.0 - Release notes 2026-12-04
+======================================================
+# Important change
+1. Bias is now calculated as candidate - reference (sign inverted compared to previous versions).
+   Results and the comparison module show a warning for validations run with the old bias sign.
+
+# New features
+1. Root Zone Soil Moisture (RZSM) validation
+   - ISMN RZSM validation ("Merge stations into profile average"): ISMN sensors are matched to the
+     RZSM product depth interval using configurable top and bottom depth tolerances instead of exact depths.
+     A station is used if at least one sensor lies within the top and one within the bottom tolerance band;
+     these sensors and all sensors in between are averaged into one profile time series per station.
+   - Recommended tolerances are shown based on the selected depth span (25% of the span for the top,
+     50% for the bottom tolerance); tolerance bands may not overlap.
+   - Multi-layer product averaging: depth layers of CCI RZSM, C3S Root-Zone SM, ERA5, ERA5-Land and GLDAS
+     can be merged into a weighted (or simple) average over the selected depth range, e.g. ERA5 0-7 cm and
+     7-28 cm into 0-28 cm (only timestamps where all layers have data are kept).
+2. Load settings button on published validations (opens the validate page with the same settings)
+3. Download validation configuration
+4. Validation ID shown in the results summary
+5. Public API: file upload was added
+
+# Improvements
+1. Help page: new Reports section and updated texts; updated C3S description and user manual
+2. Dataset depths stored in the database; updated fixtures and test data
+
+# Bug fixes
+1. Fix comparison module selection 
+
+
+
 QA4SM v4.3.0 - Release notes 2026-11-18
 ======================================================
 # Updates
