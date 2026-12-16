@@ -132,6 +132,16 @@
       <div *ngIf="isMergeEnabled()" class="depth-note mt-2">
         Top band <b>{{ topBandLabel() }}</b>,
         bottom band <b>{{ bottomBandLabel() }}</b>.
+        <!-- a button, not a bare icon, so it can be reached and opened from
+             the keyboard -->
+        <button type="button"
+                class="band-diagram-trigger"
+                aria-label="Show how the tolerance bands select sensors"
+                pTooltip="How the bands select sensors"
+                tooltipPosition="bottom"
+                (click)="bandDiagramVisible = true">
+          <span class="pi pi-image" aria-hidden="true"></span>
+        </button>
       </div>
 
       <div *ngIf="isMergeEnabled() && toleranceNotice" class="depth-warning mt-2">
@@ -186,4 +196,24 @@
     </ng-container>
 
   </div>
+
+  <!-- On the body, so no container of the panel can clip or reposition it.
+       The asset path has no leading slash so it resolves against the base
+       href, which is /ui/ in the deployed build. -->
+  <p-dialog header="Tolerance bands"
+            [(visible)]="bandDiagramVisible"
+            [modal]="true"
+            [dismissableMask]="true"
+            [draggable]="false"
+            [resizable]="false"
+            appendTo="body"
+            [style]="{ width: '52.5rem', maxWidth: '92vw' }">
+    <img class="band-diagram"
+         src="assets/ismn_tolerance.png"
+         width="800" height="558"
+         alt="Diagram of sensors along a depth axis. Sensors in the top band, in
+              the bottom band and between the two are used and merged into one
+              profile; sensors above the top band or below the bottom band are
+              discarded.">
+  </p-dialog>
 </div>
