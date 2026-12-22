@@ -67,6 +67,9 @@ export class IsmnDepthSettingsComponent implements OnInit, OnDestroy {
   // what it holds.
   tolerancesFollow = false;
 
+  // the diagram of how the bands pick sensors, opened from the band sentence
+  bandDiagramVisible = false;
+
   // the widgets themselves, so a value held at the limit can be put back on
   // screen (see showInInput)
   @ViewChild('topToleranceInput') topToleranceInput: InputNumber;

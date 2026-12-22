@@ -353,4 +353,21 @@ describe('IsmnDepthSettingsComponent', () => {
     expect(component.bandsOverlap()).toBeFalse();
     expect(warnings()).not.toContain('bands overlap');
   });
+
+  it('opens the band diagram from the band sentence', async () => {
+    await setUp('0.00,0.10');
+    await mergeOn();
+    // the dialog is appended to the body, so look there rather than in the fixture
+    const diagram = () => document.body.querySelector<HTMLImageElement>('img.band-diagram');
+    expect(diagram()).toBeNull();
+
+    const trigger = fixture.nativeElement.querySelector('.depth-note .band-diagram-trigger');
+    trigger.click();
+    await render();
+    expect(diagram()).not.toBeNull();
+    expect(diagram().getAttribute('src')).toBe('assets/ismn_tolerance.png');
+
+    component.bandDiagramVisible = false;
+    await render();
+  });
 });

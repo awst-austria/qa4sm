@@ -1,3 +1,13 @@
+QA4SM v5.0.1 - Release notes 2026-12-22
+======================================================
+# Improvements
+1. RZSM validation: hint added to the ISMN depth tolerance selection
+2. Updated user manual
+
+# Bug fixes
+1. Fix invisible tolerance suggestion text in dark mode
+
+
 QA4SM v5.0.0 - Release notes 2026-12-04
 ======================================================
 # Important change
