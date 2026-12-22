@@ -1,3 +1,10 @@
+QA4SM v5.0.2 - Release notes 2026-12-22
+======================================================
+# Security updates
+1. Backend: Django 5.2.20, Django REST framework 3.18.2, Pillow 13.0.0, GitPython 3.2.1,
+   tornado 6.6.1, urllib3 2.8.0 and further dependency updates
+2. Frontend: Angular 21.2.28, PrimeNG 21.1.10 and npm security fixes
+
 QA4SM v5.0.1 - Release notes 2026-12-22
 ======================================================
 # Improvements
